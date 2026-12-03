@@ -10,7 +10,7 @@ export default {async fetch(req,env){
  if(!/^(?:\/v1\.0\/search|\/comic\/[A-Za-z0-9_-]{1,128}\/chapters|\/chapter\/[A-Za-z0-9_-]{1,128})$/.test(path))return new Response('{"error":"Unknown catalog route"}',{status:404,headers});
  const params=new URLSearchParams();
  for(const key of ["q","page","limit","lang","type","t"]){const v=u.searchParams.get(key);if(v!==null&&v.length<=200)params.set(key,v)}
- try{const r=await fetch("https://api.comick.dev"+path+"?"+params.toString(),{headers:{Accept:"application/json"}});return new Response(await r.text(),{status:r.status,headers})}catch{return new Response('{"error":"Comick unavailable"}',{status:502,headers})}
+ try{const r=await fetch("https://api.comick.dev"+path+"?"+params.toString(),{headers:{Accept:"application/json"}});const body=await r.text();const respond=(data,status)=>new Response(JSON.stringify(data),{status,headers});if(r.headers.get("cf-mitigated")==="challenge"||(/text\/html/i.test(r.headers.get("content-type")||"")&&/Just a moment|challenge-platform/i.test(body)))return respond({error:"Comick requires browser verification; automated chapter access unavailable",code:"UPSTREAM_CHALLENGE"},403);try{return respond(JSON.parse(body),r.status)}catch{return respond({error:"Comick returned a non-JSON response",code:"UPSTREAM_INVALID_RESPONSE",upstreamStatus:r.status},r.ok?502:r.status)}}catch{return new Response('{"error":"Comick unavailable"}',{status:502,headers})}
  }
  if(u.pathname.startsWith("/panel-api/taddy/")){
  const reply=(value,status=200)=>new Response(JSON.stringify(value),{status,headers});
