@@ -4,6 +4,14 @@ export default {async fetch(req,env){
  const u=new URL(req.url), headers={"Access-Control-Allow-Origin":origin,"Content-Type":"application/json","Access-Control-Allow-Methods":"GET, OPTIONS","Access-Control-Allow-Headers":"Authorization"};
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  if(req.method!=="GET")return new Response("{}",{status:405,headers});
+ if(u.pathname==="/")return new Response(JSON.stringify({name:"PANEL API",providers:["Comick","MangaDex","Taddy"]}),{headers});
+ if(u.pathname.startsWith("/panel-api/comick/")){
+ const path=u.pathname.slice("/panel-api/comick".length);
+ if(!/^(?:\/v1\.0\/search|\/comic\/[A-Za-z0-9_-]{1,128}\/chapters|\/chapter\/[A-Za-z0-9_-]{1,128})$/.test(path))return new Response('{"error":"Unknown catalog route"}',{status:404,headers});
+ const params=new URLSearchParams();
+ for(const key of ["q","page","limit","lang","type","t"]){const v=u.searchParams.get(key);if(v!==null&&v.length<=200)params.set(key,v)}
+ try{const r=await fetch("https://api.comick.dev"+path+"?"+params.toString(),{headers:{Accept:"application/json"}});return new Response(await r.text(),{status:r.status,headers})}catch{return new Response('{"error":"Comick unavailable"}',{status:502,headers})}
+ }
  if(u.pathname.startsWith("/panel-api/taddy/")){
  const reply=(value,status=200)=>new Response(JSON.stringify(value),{status,headers});
  if(!env.TADDY_USER_ID||!env.TADDY_API_KEY)return reply({error:"Taddy credentials not configured"},503);
