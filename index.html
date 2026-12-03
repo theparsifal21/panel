@@ -623,6 +623,28 @@ async function scan(force=false){if(running||!LIB.length)return;running=true;con
 refresh();setTimeout(()=>scan(),15000);setInterval(()=>scan(),21600000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)scan()});
 })();
 
+
+/* MangaDex API: exact matches, English chapter index, on-demand pages. */
+const MD_BASE="https://royal-violet-a780.galroland0826.workers.dev/panel-api";
+async function mdReq(path){const r=await fetch(MD_BASE+path,{signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error("MangaDex API HTTP "+r.status);const j=await r.json();if(j.result!=="ok")throw Error("MangaDex adapter not deployed or API unavailable");return j}
+async function mdIndex(s,force=false){
+ if(!force&&s.mdChecked&&Date.now()-s.mdChecked<21600000)return;
+ let id=s.mdId;
+ if(!id){const j=await mdReq("/manga?limit=20&title="+encodeURIComponent(s.t));const hits=j.data.filter(m=>[m.attributes.title,...(m.attributes.altTitles||[])].some(t=>Object.values(t).some(v=>norm(v)===norm(s.t))));if(hits.length!==1)throw Error(hits.length?"Ambiguous title":"No exact title match");id=hits[0].id;}
+ const chapters={};let offset=0;
+ while(offset<10000){const j=await mdReq("/manga/"+id+"/feed?translatedLanguage%5B%5D=en&limit=100&offset="+offset+"&order%5Bchapter%5D=asc");
+ for(const c of j.data){const a=c.attributes,n=Number(a.chapter);if(Number.isInteger(n)&&n>=1&&n<=9999&&!a.externalUrl&&a.pages>0&&!chapters[n])chapters[n]=c.id;}
+ offset+=j.data.length;if(!j.data.length||offset>=j.total)break;await new Promise(r=>setTimeout(r,350));}
+ if(!LIB.includes(s))return;s.mdId=id;s.mdChapters=chapters;s.mdChecked=Date.now();s.n=Math.max(s.n,...Object.keys(chapters).map(Number));put(s);
+}
+let mdBusy=false;
+async function mdScan(force=false){if(mdBusy)return "Already checking";mdBusy=true;let ok=0,fail=0;try{for(const s of LIB.slice()){try{await mdIndex(s,force);ok++}catch(e){fail++;if(/HTTP (429|5\d\d)|adapter not deployed/.test(e.message))return e.message+" — "+ok+" checked";}await new Promise(r=>setTimeout(r,400))}return ok+" checked; "+fail+" unmatched or unavailable."}finally{mdBusy=false}}
+const oldOnlineRows=onlineRows;onlineRows=function(d){oldOnlineRows(d);d.appendChild(el("h3","set-h","MangaDex API"));const b=el("button","btn","Sync MangaDex chapters"),st=el("p","set-p","Automatic checks every 6 hours while PANEL is open. English chapters only; availability varies.");b.onclick=async()=>{b.disabled=true;try{st.textContent=await mdScan(true)}finally{b.disabled=false}};d.append(b,st)};
+const oldDetail=detail;detail=function(s,d){oldDetail(s,d);const b=el("button","btn ghost","Find MangaDex chapters"),st=el("p","set-p");b.onclick=async()=>{b.disabled=true;try{await mdIndex(s,true);toast(Object.keys(s.mdChapters||{}).length+" chapters indexed");route()}catch(e){st.textContent=e.message;b.disabled=false}};d.append(b,st)};
+const oldChRow=chRow;chRow=function(s,n){const b=oldChRow(s,n);if(s.mdChapters?.[n]&&!IMP[s.id+":"+n]&&!onlineHas(s,n))b.querySelector("small").textContent+=" · MangaDex";return b};
+const oldOnlineRead=onlineRead;onlineRead=async function(s,ch,P){if(onlineHas(s,ch)){oldOnlineRead(s,ch,P);return}if(!P.isConnected)return;P.replaceChildren(el("p","set-p","Checking MangaDex…"));try{await mdIndex(s);const id=s.mdChapters?.[ch];if(!id){oldOnlineRead(s,ch,P);return}const j=await mdReq("/at-home/server/"+id);const base=new URL(j.baseUrl);if(base.protocol!=="https:"||!j.chapter?.data?.length)throw Error("No available pages");if(!P.isConnected)return;P.replaceChildren();const a=el("a","back","View on MangaDex");a.href="https://mangadex.org/chapter/"+id;a.target="_blank";a.rel="noopener noreferrer";P.append(a);j.chapter.data.forEach((f,i)=>{const im=el("img","pgimg");im.src=base.origin+"/data/"+encodeURIComponent(j.chapter.hash)+"/"+encodeURIComponent(f);im.alt="Page "+(i+1);im.loading=i<2?"eager":"lazy";if(i===0)im.onload=()=>{if(P.isConnected){s.r=Math.max(s.r,ch);s.last=Date.now();put(s)}};P.append(im)});}catch(e){if(P.isConnected){oldOnlineRead(s,ch,P);P.prepend(el("p","set-p","MangaDex: "+e.message))}}};
+setTimeout(()=>mdScan(),30000);setInterval(()=>mdScan(),21600000);
+
 /* Boot: load the library from IndexedDB, falling back to in-memory data */
 if(PROF)openDB().then(function(d){DB=d;return loadKeys().then(getAll)}).then(function(r){if(!r.length&&!seeded()){r=seed();r.forEach(put);try{localStorage.setItem(K("panel-seeded"),"1")}catch(e){}}return r})
  .then(function(r){LIB=r;topUp()}).catch(function(){LIB=seed()}).then(function(){buildHero();route();backfill();onlineSync()});
