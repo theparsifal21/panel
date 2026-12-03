@@ -669,6 +669,52 @@ const tdOldDetail=detail;detail=function(s,d){tdOldDetail(s,d);if(!tdToken())ret
 const tdOldRow=chRow;chRow=function(s,n){const b=tdOldRow(s,n);if(s.tdChapters?.[n]&&!s.mdChapters?.[n]&&!onlineHas(s,n)&&!IMP[s.id+":"+n])b.querySelector("small").textContent+=" · Taddy";return b};
 const tdOldRead=onlineRead;onlineRead=async function(s,ch,P){await tdOldRead(s,ch,P);if(!tdToken()||!P.isConnected||onlineHas(s,ch)||P.querySelector("img"))return;const st=el("p","set-p","Checking secondary provider…");P.prepend(st);try{await tdIndex(s);const id=s.tdChapters?.[ch];if(!id){st.textContent="No matching chapter on Taddy.";return}const d=await tdReq("issue?id="+encodeURIComponent(id)),i=d.getComicIssue,urls=(i?.imageUrls||[]).map(onlineURL);if(!i||i.seriesUuid!==s.tdId||i.isRemoved||i.isBlocked||!urls.length||!urls.every(Boolean)){st.textContent="Taddy has no accessible images for this chapter.";return}if(!P.isConnected)return;P.replaceChildren(el("p","set-p","Source: Taddy"));urls.forEach((url,n)=>{const im=el("img","pgimg");im.src=url;im.alt="Page "+(n+1);im.loading=n<2?"eager":"lazy";if(n===0)im.onload=()=>{if(P.isConnected){s.r=Math.max(s.r,ch);s.last=Date.now();put(s)}};P.append(im)})}catch(e){st.textContent="Taddy: "+e.message}};
 
+
+/* Multi-provider reader: independent feeds, exact alias matching, failover. */
+function multiFeeds(){try{return JSON.parse(localStorage.getItem(K("panel-extra-feeds"))||"[]").filter(x=>typeof x==="string"&&/^https:\/\//i.test(x)).slice(0,8)}catch{return []}}
+let multiBusy=false;
+async function multiSync(){
+ if(multiBusy)return "Secondary sync already running.";multiBusy=true;let total=0,errors=[];
+ try{
+ const feeds=multiFeeds(), library=LIB.slice();
+ for(const s of library){s.extraSources=(s.extraSources||[]).filter(x=>feeds.includes(x.feed));put(s)}
+ for(const feed of feeds){try{
+ const res=await fetch(feed,{cache:"no-store",signal:AbortSignal.timeout(20000)});if(!res.ok)throw Error("HTTP "+res.status);
+ const j=await res.json();if(!Array.isArray(j.series))throw Error("Expected a series array");
+ for(const s of library){if(!LIB.includes(s))continue;
+ const keys=new Set([s.t,s.mdOriginalTitle,...(s.mdAliases||[])].filter(Boolean).map(mdNorm));
+ const matches=j.series.filter(x=>x&&[x.title,...(Array.isArray(x.aliases)?x.aliases:[])].some(n=>keys.has(mdNorm(n))));
+ if(matches.length>1){errors.push(s.t+": ambiguous match");continue}
+ const chapters={};
+ for(const c of matches[0]?.chapters||[]){if(!Number.isInteger(c.number)||c.number<1||c.number>9999||!Array.isArray(c.pages)||!c.pages.length||c.pages.length>500)continue;
+ const urls=c.pages.map(onlineURL);if(urls.every(Boolean)){chapters[c.number]=urls;total++}}
+ s.extraSources=(s.extraSources||[]).filter(x=>x.feed!==feed);
+ if(Object.keys(chapters).length){s.extraSources.push({feed,name:String(j.name||new URL(feed).hostname).slice(0,80),chapters});s.n=Math.max(s.n,...Object.keys(chapters).map(Number))}
+ put(s);
+ }
+ }catch(e){errors.push(new URL(feed).hostname+": "+e.message)}}
+ return total+" chapter entries across "+feeds.length+" feeds. "+errors.slice(0,5).join(" | ");
+ }finally{multiBusy=false}
+}
+const multiOldSync=onlineSync;onlineSync=async function(){const a=await multiOldSync();const b=await multiSync();return a+" "+b};
+const multiOldSettings=onlineRows;onlineRows=function(d){multiOldSettings(d);d.append(el("h3","set-h","Additional chapter providers"),el("p","set-p","Add HTTPS JSON feeds that you have permission to read. One URL per line. Sources are merged by title and chapter number."));const t=el("textarea","bk"),b=el("button","btn","Save and sync providers"),st=el("p","set-p");t.value=multiFeeds().join("\n");t.setAttribute("aria-label","Secondary chapter feed URLs");b.onclick=async()=>{const urls=[...new Set(t.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];if(urls.length>8||urls.some(x=>!/^https:\/\//i.test(x)||!onlineURL(x))){st.textContent="Enter up to eight valid HTTPS URLs.";return}localStorage.setItem(K("panel-extra-feeds"),JSON.stringify(urls));b.disabled=true;try{st.textContent=await multiSync()}finally{b.disabled=false}};d.append(t,b,st)};
+const multiOldRow=chRow;chRow=function(s,n){const b=multiOldRow(s,n),sources=(s.extraSources||[]).filter(x=>multiFeeds().includes(x.feed)&&x.chapters?.[n]);if(sources.length)b.querySelector("small").textContent+=" · "+sources.map(x=>x.name).join(" / ");return b};
+function probePage(url){return new Promise(resolve=>{const im=new Image();let done=false;const finish=ok=>{if(done)return;done=true;clearTimeout(timer);im.onload=im.onerror=null;resolve(ok)};const timer=setTimeout(()=>finish(false),12000);im.onload=()=>finish(true);im.onerror=()=>finish(false);im.src=url})}
+const multiOldRead=onlineRead;onlineRead=async function(s,ch,P){
+ await multiOldRead(s,ch,P);if(!P.isConnected)return;
+ const candidates=(s.extraSources||[]).filter(x=>multiFeeds().includes(x.feed)&&x.chapters?.[ch]?.length);
+ if(!candidates.length)return;
+ let running=false;
+ async function fallback(){if(running||!P.isConnected)return;running=true;const st=el("p","set-p","Checking alternate chapter sources…");P.prepend(st);
+ for(const x of candidates){if(!P.isConnected)return;const urls=x.chapters[ch];if(!await probePage(urls[0]))continue;if(!P.isConnected)return;
+ P.replaceChildren(el("p","set-p","Source: "+x.name));for(const [i,url] of urls.entries()){const im=el("img","pgimg");im.src=url;im.alt="Page "+(i+1);im.loading=i<2?"eager":"lazy";P.append(im)}s.r=Math.max(s.r,ch);s.last=Date.now();put(s);return}
+ st.textContent="No alternate source could load this chapter.";
+ }
+ const images=[...P.querySelectorAll("img.pgimg")];if(!images.length){await fallback();return}
+ const btn=el("button","btn ghost","Try alternate chapter source");btn.onclick=fallback;P.prepend(btn);
+ for(const im of images){im.addEventListener("error",fallback,{once:true});if(im.complete&&!im.naturalWidth){await fallback();break}}
+};
+
 /* Boot: load the library from IndexedDB, falling back to in-memory data */
 if(PROF)openDB().then(function(d){DB=d;return loadKeys().then(getAll)}).then(function(r){if(!r.length&&!seeded()){r=seed();r.forEach(put);try{localStorage.setItem(K("panel-seeded"),"1")}catch(e){}}return r})
  .then(function(r){LIB=r;topUp()}).catch(function(){LIB=seed()}).then(function(){buildHero();route();backfill();onlineSync()});
