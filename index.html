@@ -742,6 +742,42 @@ const ckOldRead=onlineRead;onlineRead=async function(s,ch,P){if(!P.isConnected)r
 };
 setInterval(()=>{if(LIB.length)ckScan()},21600000);
 
+
+/* Experimental public API adapters. Only request accessible chapters; no challenge or paywall bypass. */
+const expDefs=[
+ {id:"vortex",name:"VortexScansAPI",base:"https://vortexscans.vercel.app/api/v1"},
+ {id:"emnex",name:"Emnextech Manga API",base:""},
+ {id:"mangpi",name:"Mangpi",base:""}
+];
+function expConfig(){try{return JSON.parse(localStorage.getItem(K("panel-exp-providers"))||"{}")}catch{return {}}}
+function expBase(p){const c=expConfig()[p.id];return c?.enabled?onlineURL(c.base||p.base).replace(/\/$/,""):""}
+const expBackoff={};
+async function expGet(p,path){const base=expBase(p);if(!base)throw Error("Provider disabled or missing HTTPS endpoint");if(Date.now()<(expBackoff[p.id]||0))throw Error("Provider temporarily unavailable");const r=await fetch(base+path,{signal:AbortSignal.timeout(15000),cache:"no-store"});if([401,403,429].includes(r.status))expBackoff[p.id]=Date.now()+900000;if(!r.ok)throw Error("HTTP "+r.status);const j=await r.json();if(j.success===false||j.status==="error")throw Error(j.error||"API error");return j}
+function expNames(s){return [...new Set([s.t,s.mdOriginalTitle,...(s.mdAliases||[])].filter(Boolean))]}
+function expMatch(s,t){return expNames(s).some(n=>mdNorm(n)===mdNorm(t))}
+function expId(v){return String(v).split("/").map(encodeURIComponent).join("/")}
+async function expIndex(p,s,force=false){let cache=s.experimentalSources?.[p.id];const base=expBase(p);if(!base)return null;if(!force&&cache?.base===base&&Date.now()-cache.checked<21600000)return cache;
+ let key,entries={};
+ if(p.id==="vortex"){for(const q of expNames(s).slice(0,4)){const j=await expGet(p,"/search?q="+encodeURIComponent(q)+"&limit=20");const hits=(j.data||[]).filter(x=>expMatch(s,x.title));if(hits.length>1)throw Error("Ambiguous title");if(hits.length===1){key=hits[0].slug;break}}
+ if(key)for(let page=1;page<=100;page++){const j=await expGet(p,"/manga/"+encodeURIComponent(key)+"/chapters?limit=100&page="+page);for(const c of j.data?.chapters||[]){const n=Number(c.number);if(Number.isInteger(n)&&n>0&&n<=9999&&c.accessible===true&&c.locked===false&&Number(c.price||0)===0&&c.id)entries[n]=c.id}if(!j.pagination?.hasNext)break;await new Promise(r=>setTimeout(r,1100))}
+ }else if(p.id==="emnex"){for(const q of expNames(s).slice(0,4)){const j=await expGet(p,"/search/"+encodeURIComponent(q));const hits=(j.results||[]).filter(x=>expMatch(s,x.title));if(hits.length>1)throw Error("Ambiguous title");if(hits.length===1){key=hits[0].id;break}}
+ if(key){const j=await expGet(p,"/info/"+expId(key));if(!expMatch(s,j.data?.title))throw Error("Series mismatch");for(const c of j.data.chapters||[]){const n=Number(c.chapterNumber);if(Number.isInteger(n)&&n>0&&n<=9999&&c.id)entries[n]=c.id}}
+ }else{for(const q of expNames(s).slice(0,4)){const candidate=q.toLowerCase().trim().replace(/\s+/g,"_");const j=await expGet(p,"/manga/chaplist/"+encodeURIComponent(candidate));const d=Array.isArray(j)?j.find(x=>x.data)?.data:null;if(!d||!expMatch(s,d.name))continue;key=candidate;for(const c of d.chapters||[]){const m=/\bCh\.\s*(\d+)(?![\d.])/i.exec(c),n=Number(m?.[1]);if(Number.isInteger(n)&&n>0&&n<=9999)entries[n]=n}break}}
+ cache={base,key,entries,checked:Date.now()};if(LIB.includes(s)){s.experimentalSources=s.experimentalSources||{};s.experimentalSources[p.id]=cache;s.n=Math.max(s.n,...Object.keys(entries).map(Number));put(s)}return cache
+}
+async function expPages(p,s,ch){const c=await expIndex(p,s);const id=c?.entries?.[ch];if(!id)return [];let rows;
+ if(p.id==="vortex"){const j=await expGet(p,"/chapter/"+encodeURIComponent(id));if(j.data?.series?.slug!==c.key||Number(j.data?.number)!==ch)return [];rows=j.data.images}
+ else if(p.id==="emnex"){const j=await expGet(p,"/read/"+expId(id));rows=j.data?.map(x=>x.img)}
+ else{const j=await expGet(p,"/manga/chapter/"+ch+"/"+encodeURIComponent(c.key));const d=Array.isArray(j)?j.find(x=>x.data)?.data:null;if(!d||!expMatch(s,d.name))return [];rows=d.pages?.map(x=>x.img)}
+ if(!Array.isArray(rows)||!rows.length||rows.length>500)return [];const urls=rows.map(x=>typeof x==="string"&&/^https:\/\//i.test(x)?onlineURL(x):"");return urls.every(Boolean)?urls:[]
+}
+const expOldSettings=onlineRows;onlineRows=function(d){expOldSettings(d);d.append(el("h3","set-h","Experimental chapter APIs"),el("p","set-p","Enable only providers you have permission to access. Vortex has a documented public test endpoint; the other two require a hosted API. No security challenges or locked chapters are bypassed."));for(const p of expDefs){const c=expConfig()[p.id]||{},input=el("input","sel"),check=el("input"),save=el("button","btn ghost","Save "+p.name),st=el("p","set-p");input.type="url";input.value=c.base||p.base;input.placeholder="https://your-authorized-api.example";check.type="checkbox";check.checked=!!c.enabled;srow(d,p.name,check);d.append(input,save,st);save.onclick=()=>{const base=input.value.trim();if(check.checked&&(!/^https:\/\//i.test(base)||!onlineURL(base))){st.textContent="Enter a valid HTTPS API base.";return}const all=expConfig();all[p.id]={enabled:check.checked,base};localStorage.setItem(K("panel-exp-providers"),JSON.stringify(all));st.textContent="Saved. Open a series and check experimental providers."}}};
+const expOldDetail=detail;detail=function(s,d){expOldDetail(s,d);const b=el("button","btn ghost","Check experimental providers"),st=el("p","set-p");b.onclick=async()=>{b.disabled=true;const results=[];for(const p of expDefs.filter(expBase)){try{const c=await expIndex(p,s,true);results.push(p.name+": "+Object.keys(c?.entries||{}).length+" chapter entries")}catch(e){results.push(p.name+": "+e.message)}}st.textContent=results.join(" | ")||"Enable providers in Settings first.";b.disabled=false;const refresh=el("button","btn ghost","Refresh chapter list");refresh.onclick=()=>route();d.append(refresh)};d.append(b,st)};
+const expOldRow=chRow;chRow=function(s,n){const b=expOldRow(s,n);for(const p of expDefs){const c=s.experimentalSources?.[p.id];if(expBase(p)&&c?.base===expBase(p)&&c.entries?.[n])b.querySelector("small").textContent+=" · "+p.name}return b};
+const expOldRead=onlineRead;onlineRead=async function(s,ch,P){await expOldRead(s,ch,P);if(!P.isConnected)return;const enabled=expDefs.filter(expBase);if(!enabled.length)return;let running=false;async function tryExp(){if(running||!P.isConnected)return;running=true;const st=el("p","set-p","Checking experimental providers…");P.prepend(st);const errors=[];try{for(const p of enabled){try{const urls=await expPages(p,s,ch);if(!urls.length){errors.push(p.name+": chapter unavailable");continue}if(!await probePage(urls[0])){errors.push(p.name+": image failed");continue}if(!P.isConnected)return;P.replaceChildren(el("p","set-p","Source: "+p.name));for(const [i,url] of urls.entries()){const im=el("img","pgimg");im.src=url;im.alt="Page "+(i+1);im.loading=i<2?"eager":"lazy";P.append(im)}s.r=Math.max(s.r,ch);s.last=Date.now();put(s);return}catch(e){errors.push(p.name+": "+e.message)}}st.textContent=errors.join(" | ")}finally{running=false}}
+ const imgs=[...P.querySelectorAll("img.pgimg")];if(!imgs.length){await tryExp();return}const b=el("button","btn ghost","Try experimental providers");b.onclick=tryExp;P.prepend(b);for(const im of imgs){im.addEventListener("error",tryExp,{once:true});if(im.complete&&!im.naturalWidth){await tryExp();break}}
+};
+
 /* Boot: load the library from IndexedDB, falling back to in-memory data */
 if(PROF)openDB().then(function(d){DB=d;return loadKeys().then(getAll)}).then(function(r){if(!r.length&&!seeded()){r=seed();r.forEach(put);try{localStorage.setItem(K("panel-seeded"),"1")}catch(e){}}return r})
  .then(function(r){LIB=r;topUp()}).catch(function(){LIB=seed()}).then(function(){buildHero();route();backfill();onlineSync()});
