@@ -715,6 +715,30 @@ const multiOldRead=onlineRead;onlineRead=async function(s,ch,P){
  for(const im of images){im.addEventListener("error",fallback,{once:true});if(im.complete&&!im.naturalWidth){await fallback();break}}
 };
 
+
+/* Comick primary online catalogue; no account or protected endpoint bypass. */
+async function ckReq(path){const r=await fetch(MD_BASE+"/comick"+path,{cache:"no-store",signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error("Comick HTTP "+r.status+" (check Worker deployment)");return r.json()}
+function ckNames(m){return [m.title,...(Array.isArray(m.titles)?m.titles.map(x=>typeof x==="string"?x:x.title):[]),...(Array.isArray(m.md_titles)?m.md_titles.map(x=>x.title):[])].filter(Boolean)}
+async function ckIndex(s,force=false){if(!force&&s.ckChecked&&Date.now()-s.ckChecked<21600000)return;let id=s.ckId,slug=s.ckSlug;
+ if(!id){const names=await mdAliases(s),keys=new Set(names.map(mdNorm));for(const q of names.slice(0,5)){const j=await ckReq("/v1.0/search?q="+encodeURIComponent(q)+"&limit=20");const list=Array.isArray(j)?j:j.data||j.results||[];if(!Array.isArray(list))throw Error("Unexpected Comick search format");const hits=list.filter(m=>m.hid&&(!m.media_type||m.media_type==="manga")&&ckNames(m).some(n=>keys.has(mdNorm(n))));if(hits.length>1)throw Error("Ambiguous Comick title");if(hits.length===1){id=hits[0].hid;slug=hits[0].slug;break}}
+ if(!id)throw Error("No matching Comick title")}
+ const chapters={};let count=0;for(let page=1;page<=200;page++){const j=await ckReq("/comic/"+encodeURIComponent(id)+"/chapters?lang=en&limit=100&page="+page);const list=j.chapters||j.data?.chapters;if(!Array.isArray(list))throw Error("Unexpected Comick chapter format");for(const c of list){const n=Number(c.chap??c.number);if(Number.isInteger(n)&&n>=1&&n<=9999&&c.hid&&(!c.lang||c.lang==="en")&&!chapters[n])chapters[n]=c.hid}count+=list.length;if(!list.length||(Number.isFinite(Number(j.total))&&count>=Number(j.total))||list.length<100)break;await new Promise(r=>setTimeout(r,400))}
+ if(!LIB.includes(s))return;s.ckId=id;s.ckSlug=slug;s.ckChapters=chapters;s.ckChecked=Date.now();s.n=Math.max(s.n,...Object.keys(chapters).map(Number));put(s)}
+let ckBusy=false;
+async function ckScan(){if(ckBusy)return "Comick sync already running";ckBusy=true;let total=0,errors=[];try{for(const s of LIB.slice()){try{await ckIndex(s,true);total+=Object.keys(s.ckChapters||{}).length}catch(e){errors.push(s.t+": "+e.message);if(/HTTP (401|403|404|429|5\d\d)/.test(e.message))break}await new Promise(r=>setTimeout(r,400))}return total+" Comick chapter entries indexed. "+errors.slice(0,3).join(" | ")}finally{ckBusy=false}}
+const ckOldSettings=onlineRows;onlineRows=function(d){d.append(el("h3","set-h","Comick — primary online provider"));const b=el("button","btn","Sync Comick chapters"),st=el("p","set-p","Requires the latest Cloudflare Worker. MangaDex remains the fallback.");b.onclick=async()=>{b.disabled=true;try{st.textContent=await ckScan()}finally{b.disabled=false}};d.append(b,st);ckOldSettings(d)};
+const ckOldDetail=detail;detail=function(s,d){ckOldDetail(s,d);const b=el("button","btn ghost","Find Comick chapters"),st=el("p","set-p");b.onclick=async()=>{b.disabled=true;try{await ckIndex(s,true);toast(Object.keys(s.ckChapters||{}).length+" Comick chapter entries");route()}catch(e){st.textContent=e.message;b.disabled=false}};d.append(b,st)};
+const ckOldRow=chRow;chRow=function(s,n){const b=ckOldRow(s,n);if(s.ckChapters?.[n])b.querySelector("small").textContent+=" · Comick";return b};
+const ckOldRead=onlineRead;onlineRead=async function(s,ch,P){if(!P.isConnected)return;if(onlineHas(s,ch)){await ckOldRead(s,ch,P);return}
+ P.replaceChildren(el("p","set-p","Checking Comick…"));let reason="";
+ try{await ckIndex(s);const id=s.ckChapters?.[ch];if(!id)throw Error("Chapter not listed on Comick");const j=await ckReq("/chapter/"+encodeURIComponent(id));const c=j.chapter||j.data?.chapter;if(!c)throw Error("Chapter metadata unavailable");const rows=c.images||c.md_images||[];const urls=rows.map(x=>onlineURL(typeof x==="string"?x:x.url||x.image_url||"")).filter(Boolean);
+ if(!urls.length||urls.length!==rows.length)throw Error("No explicit accessible image URLs returned");if(!await probePage(urls[0]))throw Error("Comick image unavailable");if(!P.isConnected)return;
+ P.replaceChildren(el("p","set-p","Source: Comick"));let switched=false;const fallback=()=>{if(switched||!P.isConnected)return;switched=true;ckOldRead(s,ch,P)};for(const [i,url] of urls.entries()){const im=el("img","pgimg");im.src=url;im.alt="Page "+(i+1);im.loading=i<2?"eager":"lazy";im.onerror=fallback;P.append(im)}s.r=Math.max(s.r,ch);s.last=Date.now();put(s);return
+ }catch(e){reason=e.message}
+ if(P.isConnected){await ckOldRead(s,ch,P);if(P.isConnected)P.prepend(el("p","set-p","Comick: "+reason+" — tried fallback providers."))}
+};
+setInterval(()=>{if(LIB.length)ckScan()},21600000);
+
 /* Boot: load the library from IndexedDB, falling back to in-memory data */
 if(PROF)openDB().then(function(d){DB=d;return loadKeys().then(getAll)}).then(function(r){if(!r.length&&!seeded()){r=seed();r.forEach(put);try{localStorage.setItem(K("panel-seeded"),"1")}catch(e){}}return r})
  .then(function(r){LIB=r;topUp()}).catch(function(){LIB=seed()}).then(function(){buildHero();route();backfill();onlineSync()});
